@@ -53,3 +53,12 @@ Collaboration guidelines, contracts, and invariants for working on **Type Wars T
 - Default to `gemini-helium-high` for swarm workers unless specified otherwise.
 - Assign strictly disjoint file ownership (e.g., `src-tauri/` vs. `ui/`) when workers share a workspace.
 - Run a verification pass (build + IPC/DOM contract audit) before finalizing and committing changes.
+
+## 5. Versioning & Release Convention
+
+- Keep `src-tauri/Cargo.toml` (`package.version`) and `src-tauri/tauri.conf.json` (`version`) strictly synchronized using **Semantic Versioning** (`MAJOR.MINOR.PATCH`).
+- Automatically bump the version whenever necessary before committing notable changes:
+  - `PATCH` (`0.2.x`) for bug fixes and minor adjustments
+  - `MINOR` (`0.x.0`) for new user-facing features or workflow additions
+  - `MAJOR` (`x.0.0`) for breaking IPC or architectural changes
+- Pushing a version tag (`vX.Y.Z`) automatically triggers `.github/workflows/release.yml` to compile and publish installers for macOS (Apple Silicon & Intel), Windows, and Linux to GitHub Releases.

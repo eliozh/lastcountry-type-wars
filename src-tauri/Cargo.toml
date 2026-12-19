@@ -1,6 +1,6 @@
 [package]
 name = "type-wars-turbo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Desktop controller and typing pace engine for LastCountry Type Wars"
 edition = "2021"
 
