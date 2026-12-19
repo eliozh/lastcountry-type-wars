@@ -1,0 +1,15 @@
+# Rust / Tauri build artifacts
+/src-tauri/target/
+**/*.rs.bk
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs & temp files
+*.log
+.tmp/
