@@ -53,9 +53,6 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install cargo-tauri CLI
-        uses: taiki-e/install-action@cargo-tauri
-
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
@@ -66,7 +63,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tauriScript: cargo tauri
           tagName: v__VERSION__
           releaseName: "Type Wars Turbo v__VERSION__"
           releaseBody: "Automated multi-platform release for macOS (Apple Silicon & Intel), Windows, and Linux."
