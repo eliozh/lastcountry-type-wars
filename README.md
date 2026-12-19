@@ -10,7 +10,7 @@ Zero Node, npm, Vite, or Python dependencies—managed purely with [`mise`](http
 
 - **Real-Time WPM Slider (`20–350 WPM`)** with speed presets (`Casual`, `Fast`, `Pro`, `Turbo`, `Hyper`) and live chars/sec + ms/char readouts.
 - **Closed-Loop PID Pacing (`kp=0.85, ki=0.35, kd=0.12`):** Continuously measures actual WPM (blending race clock precision with the game's live `#wpmMe` readout) to compensate for browser timer clamping and DOM repaint overhead, using anti-windup clamping and derivative filtering.
-- **Cadence Jitter (`0–40%`):** Optional timing variation for natural keystroke rhythm.
+- **Auto-Race Loop:** Automatically exits finished races (`race again →` / fallback `#raceLeave`) and queues directly into the next Type Wars match for hands-free continuous runs.
 - **Embedded WebView Bridge:** Launches `https://lastcountry.social/chat/` in a dedicated native Tauri window (`game`) with one-way `initialization_script` + `eval` config updates—no remote Tauri IPC permissions exposed to external origins.
 - **In-Game Floating HUD:** Shadow DOM pill displaying live `actual / target WPM`, status (`Idle`, `Armed`, `Typing`), and quick Pause/Resume.
 - **Standalone Console Script:** One-click copyable script with the same PID controller and floating slider UI for running directly in any browser DevTools console.

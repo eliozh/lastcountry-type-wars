@@ -7,8 +7,8 @@ Collaboration guidelines, contracts, and invariants for working on **Type Wars T
 - **`EngineConfig` (`#[serde(rename_all = "camelCase")]`):**
   - `enabled: bool`
   - `wpm: u32` (clamped to `20..=350`)
-  - `jitterPct: u32` (clamped to `0..=40`)
   - `autoArm: bool`
+  - `autoRace: bool`
   - `showHud: bool`
   - `gameOpen: bool`
 - **Tauri Commands:**
@@ -37,6 +37,8 @@ Collaboration guidelines, contracts, and invariants for working on **Type Wars T
   - Maintain PID speed control (`kp=0.85, ki=0.35, kd=0.12`) with anti-windup integral clamping and low-pass derivative filtering.
   - Measure real WPM using race clock precision from the start, blending in the live `#wpmMe` readout (75% DOM / 25% clock) once past the game's 2-second startup clamp (`>= 2200ms`).
   - Reset PID state on race start/end transitions and when target `wpm` changes.
+- **Auto-Race Loop (`autoRace`):**
+  - When armed and `autoRace` is enabled, automatically click `#raceRes .rbtns button.btn.lime` (`"race again →"`) after a brief beat once results appear, fall back to `#raceLeave` if `#typebox.done` stalls without results, and click `#warsGo` on `#lobby` to queue the next race.
 - **Script Parity:**
   - Keep `src-tauri/src/typer_script.js` and the standalone console script template in `src-tauri/src/lib.rs` in sync whenever typing or PID logic changes.
 

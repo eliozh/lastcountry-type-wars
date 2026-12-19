@@ -5,8 +5,8 @@
   const state = {
     enabled: false,
     wpm: 120,
-    jitterPct: 12,
     autoArm: true,
+    autoRace: false,
     showHud: true,
     status: "idle",
     typedChars: 0,
@@ -15,6 +15,14 @@
     lastDelayMs: 0,
   };
 
+  let timerId = null;
+  let wasLive = false;
+  let allowStart = false;
+  let observer = null;
+  let hudHost = null;
+  let hudElements = null;
+
+  // Closed-loop PID pacing state (smooth, zero-fluctuation rate locking)
   const PID = {
     kp: 0.85,
     ki: 0.35,
@@ -27,6 +35,17 @@
     filteredDeriv: 0,
   };
 
+  // Auto-race transition guards
+  let doneAtMs = 0;
+  let resShownAtMs = 0;
+  let autoActionCooldownUntil = 0;
+
+  function clamp(value, min, max, fallback) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(n)));
+  }
+
   function resetPid(resetRace = false) {
     PID.integral = 0;
     PID.prevError = 0;
@@ -38,19 +57,6 @@
       PID.raceTypedChars = 0;
       state.actualWpm = 0;
     }
-  }
-
-  let timerId = null;
-  let wasLive = false;
-  let allowStart = false;
-  let observer = null;
-  let hudHost = null;
-  let hudElements = null;
-
-  function clamp(value, min, max, fallback) {
-    const n = Number(value);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.max(min, Math.min(max, Math.round(n)));
   }
 
   function getElements() {
@@ -117,7 +123,6 @@
     if (!PID.raceStartMs || PID.raceTypedChars <= 0) return 0;
     const elapsedMs = Math.max(now - PID.raceStartMs, 250);
     const clockWpm = (PID.raceTypedChars / 5) / (elapsedMs / 60000);
-    // Game's #wpmMe clamps elapsed time to >= 2000ms during startup; blend it in once past 2.2s.
     if (elapsedMs >= 2200) {
       const domWpm = readDomWpm();
       if (domWpm !== null) {
@@ -159,10 +164,78 @@
     }
 
     state.effectiveWpm = Math.round(effective);
-    const baseMs = 60000 / (effective * 5);
-    const jitter = state.jitterPct / 100;
-    const factor = 1 + (Math.random() * 2 - 1) * jitter;
-    return Math.max(4, Math.round(baseMs * factor));
+    return Math.max(4, Math.round(60000 / (effective * 5)));
+  }
+
+  function tryAutoRace(now) {
+    if (!state.enabled || !state.autoRace) return false;
+    if (now < autoActionCooldownUntil) return false;
+
+    const race = document.getElementById("race");
+    const typebox = document.getElementById("typebox");
+    const raceRes = document.getElementById("raceRes");
+    const lobby = document.getElementById("lobby");
+    const wait = document.getElementById("wait");
+
+    // Already queuing for next match
+    if (wait && !wait.classList.contains("hidden")) {
+      doneAtMs = 0;
+      resShownAtMs = 0;
+      return false;
+    }
+
+    const onRace = race && !race.classList.contains("hidden");
+    const resVisible = onRace && raceRes && !raceRes.classList.contains("hidden");
+
+    if (resVisible) {
+      if (!resShownAtMs) resShownAtMs = now;
+      if (now - resShownAtMs >= 1000) {
+        const againBtn =
+          raceRes.querySelector(".rbtns button.btn.lime") ||
+          Array.from(raceRes.querySelectorAll(".rbtns button")).find((b) =>
+            (b.textContent || "").toLowerCase().includes("race again"),
+          );
+        if (againBtn && !againBtn.disabled) {
+          againBtn.click();
+          resShownAtMs = 0;
+          doneAtMs = 0;
+          autoActionCooldownUntil = now + 2500;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    resShownAtMs = 0;
+
+    // Fallback if race ended (#typebox.done) but results never appeared
+    if (onRace && typebox && typebox.classList.contains("done")) {
+      if (!doneAtMs) doneAtMs = now;
+      if (now - doneAtMs >= 5000) {
+        const leaveBtn = document.getElementById("raceLeave");
+        if (leaveBtn) {
+          leaveBtn.click();
+          doneAtMs = 0;
+          autoActionCooldownUntil = now + 2000;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    doneAtMs = 0;
+
+    // On lobby screen with Auto-Race armed -> queue into Type Wars
+    if (lobby && !lobby.classList.contains("hidden")) {
+      const warsGo = document.getElementById("warsGo");
+      if (warsGo && !warsGo.disabled) {
+        warsGo.click();
+        autoActionCooldownUntil = now + 2500;
+        return true;
+      }
+    }
+
+    return false;
   }
 
   function commonPrefixLength(a, b) {
@@ -195,16 +268,20 @@
 
   function tick() {
     timerId = null;
+    const now = performance.now();
     const live = isRaceLive();
 
     if (wasLive && !live) {
       resetPid(true);
-      if (!state.autoArm) {
+      doneAtMs = now;
+      if (!state.autoArm && !state.autoRace) {
         allowStart = false;
       }
     } else if (!wasLive && live) {
       resetPid(true);
-      PID.raceStartMs = performance.now();
+      PID.raceStartMs = now;
+      doneAtMs = 0;
+      resShownAtMs = 0;
     }
     wasLive = live;
 
@@ -214,12 +291,13 @@
     }
 
     if (!live) {
-      setStatus(state.autoArm || allowStart ? "armed" : "idle");
+      tryAutoRace(now);
+      setStatus(state.autoArm || state.autoRace || allowStart ? "armed" : "idle");
       schedule(120);
       return;
     }
 
-    if (!allowStart && !state.autoArm) {
+    if (!allowStart && !state.autoArm && !state.autoRace) {
       setStatus("idle");
       schedule(150);
       return;
@@ -236,8 +314,8 @@
     setStatus("typing");
 
     if (!PID.raceStartMs) {
-      PID.raceStartMs = performance.now();
-      PID.lastMs = PID.raceStartMs;
+      PID.raceStartMs = now;
+      PID.lastMs = now;
     }
 
     const current = typeIn.value || "";
@@ -328,6 +406,19 @@
           font-variant-numeric: tabular-nums;
           color: #22d3ee;
         }
+        .badge {
+          font-size: 10px;
+          font-weight: 700;
+          letter-spacing: 0.04em;
+          padding: 3px 6px;
+          border-radius: 999px;
+          background: rgba(52, 211, 153, 0.16);
+          color: #34d399;
+          border: 1px solid rgba(52, 211, 153, 0.35);
+        }
+        .badge[hidden] {
+          display: none;
+        }
         button {
           appearance: none;
           border: 1px solid rgba(255, 255, 255, 0.14);
@@ -349,6 +440,7 @@
         <span class="label" id="status">Idle</span>
         <span class="divider"></span>
         <span class="wpm" id="wpm">120 WPM</span>
+        <span class="badge" id="autoBadge" hidden>AUTO</span>
         <button id="toggle" type="button">Resume</button>
       </div>
     `;
@@ -356,13 +448,14 @@
     const dot = shadow.getElementById("dot");
     const status = shadow.getElementById("status");
     const wpm = shadow.getElementById("wpm");
+    const autoBadge = shadow.getElementById("autoBadge");
     const toggle = shadow.getElementById("toggle");
 
     toggle.addEventListener("click", () => {
       api.toggle();
     });
 
-    hudElements = { dot, status, wpm, toggle };
+    hudElements = { dot, status, wpm, autoBadge, toggle };
     document.body.appendChild(hudHost);
     renderHud();
   }
@@ -389,6 +482,7 @@
       state.status === "typing" && state.actualWpm > 0
         ? `${state.actualWpm} / ${state.wpm} WPM`
         : `${state.wpm} WPM`;
+    hudElements.autoBadge.hidden = !state.autoRace;
     hudElements.toggle.textContent = state.enabled ? "Pause" : "Resume";
   }
 
@@ -398,7 +492,12 @@
       if (state.showHud && (!hudHost || !document.body?.contains(hudHost))) {
         ensureHud();
       }
-      if (state.enabled && timerId === null && isRaceLive() && (state.autoArm || allowStart)) {
+      if (
+        state.enabled &&
+        timerId === null &&
+        isRaceLive() &&
+        (state.autoArm || state.autoRace || allowStart)
+      ) {
         schedule(15);
       }
     });
@@ -416,10 +515,8 @@
       const prevWpm = state.wpm;
       if (typeof cfg.enabled === "boolean") state.enabled = cfg.enabled;
       if (cfg.wpm !== undefined) state.wpm = clamp(cfg.wpm, 20, 350, state.wpm);
-      if (cfg.jitterPct !== undefined) {
-        state.jitterPct = clamp(cfg.jitterPct, 0, 40, state.jitterPct);
-      }
       if (typeof cfg.autoArm === "boolean") state.autoArm = cfg.autoArm;
+      if (typeof cfg.autoRace === "boolean") state.autoRace = cfg.autoRace;
       if (typeof cfg.showHud === "boolean") state.showHud = cfg.showHud;
 
       if (state.wpm !== prevWpm) {
@@ -434,7 +531,9 @@
         clearTimer();
         setStatus("idle");
       } else {
-        setStatus(isRaceLive() && (state.autoArm || allowStart) ? "typing" : "armed");
+        setStatus(
+          isRaceLive() && (state.autoArm || state.autoRace || allowStart) ? "typing" : "armed",
+        );
         schedule(20);
       }
 

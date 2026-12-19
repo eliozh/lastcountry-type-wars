@@ -3,14 +3,12 @@
 
   const WPM_MIN = 20;
   const WPM_MAX = 350;
-  const JITTER_MIN = 0;
-  const JITTER_MAX = 40;
 
   const DEFAULT_CONFIG = {
     enabled: false,
     wpm: 120,
-    jitterPct: 12,
     autoArm: true,
+    autoRace: false,
     showHud: true,
     gameOpen: false,
   };
@@ -61,8 +59,8 @@
       '  const CFG = {',
       '    enabled: ' + Boolean(cfg.enabled) + ',',
       '    wpm: ' + cfg.wpm + ',',
-      '    jitterPct: ' + cfg.jitterPct + ',',
       '    autoArm: ' + Boolean(cfg.autoArm) + ',',
+      '    autoRace: ' + Boolean(cfg.autoRace) + ',',
       '    showHud: ' + Boolean(cfg.showHud) + ',',
       '  };',
       '',
@@ -78,8 +76,7 @@
       '',
       '  function nextDelayMs() {',
       '    const base = 60000 / (Math.max(20, Math.min(350, CFG.wpm)) * 5);',
-      '    const variance = (CFG.jitterPct / 100) * (Math.random() * 2 - 1);',
-      '    return Math.max(6, Math.round(base * (1 + variance)));',
+      '    return Math.max(4, Math.round(base));',
       '  }',
       '',
       '  function tick() {',
@@ -168,8 +165,8 @@
         ...previewState,
         enabled: Boolean(config.enabled),
         wpm: clamp(config.wpm, WPM_MIN, WPM_MAX),
-        jitterPct: clamp(config.jitterPct, JITTER_MIN, JITTER_MAX),
         autoArm: Boolean(config.autoArm),
+        autoRace: Boolean(config.autoRace),
         showHud: Boolean(config.showHud),
       });
     },
@@ -206,17 +203,11 @@
     return { id: 'superhuman', label: 'Superhuman' };
   }
 
-  function getTimingMetrics(wpm, jitterPct) {
+  function getTimingMetrics(wpm) {
     const safeWpm = clamp(wpm, WPM_MIN, WPM_MAX);
     const charsPerSec = (safeWpm * 5) / 60;
     const msPerChar = 60000 / (safeWpm * 5);
-    const spread = clamp(jitterPct, JITTER_MIN, JITTER_MAX) / 100;
-    return {
-      charsPerSec,
-      msPerChar,
-      minMs: Math.max(4, Math.round(msPerChar * (1 - spread))),
-      maxMs: Math.round(msPerChar * (1 + spread)),
-    };
+    return { charsPerSec, msPerChar };
   }
 
   function escapeHtml(str) {
@@ -290,13 +281,11 @@
     metricMs: document.getElementById('metric-ms'),
     sliderWpm: document.getElementById('slider-wpm'),
     presetChips: Array.from(document.querySelectorAll('.preset-chip')),
-    rangeWindow: document.getElementById('range-window'),
-    jitterBadge: document.getElementById('jitter-badge'),
-    sliderJitter: document.getElementById('slider-jitter'),
     toggleAutoArm: document.getElementById('toggle-auto-arm'),
+    toggleAutoRace: document.getElementById('toggle-auto-race'),
     toggleShowHud: document.getElementById('toggle-show-hud'),
     scriptWpm: document.getElementById('script-wpm'),
-    scriptJitter: document.getElementById('script-jitter'),
+    scriptAutoRace: document.getElementById('script-autorace'),
     btnCopy: document.getElementById('btn-copy'),
     copyIcon: document.getElementById('copy-icon'),
     btnCopyLabel: document.getElementById('btn-copy-label'),
@@ -336,9 +325,8 @@
     const armed = Boolean(state.enabled);
     const open = Boolean(state.gameOpen);
     const tier = getSpeedTier(state.wpm);
-    const metrics = getTimingMetrics(state.wpm, state.jitterPct);
+    const metrics = getTimingMetrics(state.wpm);
     const wpmFill = ((state.wpm - WPM_MIN) / (WPM_MAX - WPM_MIN)) * 100;
-    const jitterFill = ((state.jitterPct - JITTER_MIN) / (JITTER_MAX - JITTER_MIN)) * 100;
 
     // Theme mood
     el.shell.classList.toggle('is-armed', armed);
@@ -383,24 +371,21 @@
       chip.classList.toggle('active', state.wpm === target);
     });
 
-    // Jitter & behavior
-    el.rangeWindow.textContent = metrics.minMs + '–' + metrics.maxMs + ' ms';
-    el.jitterBadge.textContent = '±' + state.jitterPct + '%';
-    if (document.activeElement !== el.sliderJitter) {
-      el.sliderJitter.value = String(state.jitterPct);
-    }
-    el.sliderJitter.style.setProperty('--fill', jitterFill.toFixed(2) + '%');
-
+    // Behavior toggles
     renderSwitch(el.toggleAutoArm, state.autoArm);
+    renderSwitch(el.toggleAutoRace, state.autoRace);
     renderSwitch(el.toggleShowHud, state.showHud);
 
     // Script header metrics
     el.scriptWpm.textContent = state.wpm + ' WPM';
-    el.scriptJitter.textContent = '±' + state.jitterPct + '%';
+    el.scriptAutoRace.textContent = state.autoRace ? 'Auto-Race' : 'Manual';
 
     // Footer
     el.footerSummary.textContent =
-      state.wpm + ' WPM · ±' + state.jitterPct + '% · ' + (armed ? 'ARMED' : 'IDLE');
+      state.wpm +
+      ' WPM · ' +
+      (state.autoRace ? 'AUTO · ' : 'PID · ') +
+      (armed ? 'ARMED' : 'IDLE');
   }
 
   function renderCode(code) {
@@ -424,8 +409,8 @@
     return {
       enabled: Boolean(cfg.enabled),
       wpm: clamp(cfg.wpm, WPM_MIN, WPM_MAX),
-      jitterPct: clamp(cfg.jitterPct, JITTER_MIN, JITTER_MAX),
       autoArm: Boolean(cfg.autoArm),
+      autoRace: Boolean(cfg.autoRace),
       showHud: Boolean(cfg.showHud),
     };
   }
@@ -532,16 +517,16 @@
     applyPatch({ autoArm: !state.autoArm }, 0);
   });
 
+  el.toggleAutoRace.addEventListener('click', () => {
+    applyPatch({ autoRace: !state.autoRace }, 0);
+  });
+
   el.toggleShowHud.addEventListener('click', () => {
     applyPatch({ showHud: !state.showHud }, 0);
   });
 
   el.sliderWpm.addEventListener('input', (e) => {
     applyPatch({ wpm: Number(e.target.value) }, 35);
-  });
-
-  el.sliderJitter.addEventListener('input', (e) => {
-    applyPatch({ jitterPct: Number(e.target.value) }, 35);
   });
 
   el.presetChips.forEach((chip) => {

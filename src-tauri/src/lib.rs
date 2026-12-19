@@ -12,15 +12,14 @@ const TYPER_SCRIPT: &str = include_str!("typer_script.js");
 
 const MIN_WPM: u32 = 20;
 const MAX_WPM: u32 = 350;
-const MAX_JITTER_PCT: u32 = 40;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineConfig {
     pub enabled: bool,
     pub wpm: u32,
-    pub jitter_pct: u32,
     pub auto_arm: bool,
+    pub auto_race: bool,
     pub show_hud: bool,
     pub game_open: bool,
 }
@@ -30,8 +29,8 @@ impl Default for EngineConfig {
         Self {
             enabled: false,
             wpm: 120,
-            jitter_pct: 12,
             auto_arm: true,
+            auto_race: false,
             show_hud: true,
             game_open: false,
         }
@@ -43,8 +42,8 @@ impl Default for EngineConfig {
 pub struct UpdateConfigPayload {
     pub enabled: bool,
     pub wpm: u32,
-    pub jitter_pct: u32,
     pub auto_arm: bool,
+    pub auto_race: bool,
     pub show_hud: bool,
 }
 
@@ -86,8 +85,8 @@ fn update_config(
         let mut current = state.0.lock().expect("config mutex poisoned");
         current.enabled = config.enabled;
         current.wpm = config.wpm.clamp(MIN_WPM, MAX_WPM);
-        current.jitter_pct = config.jitter_pct.min(MAX_JITTER_PCT);
         current.auto_arm = config.auto_arm;
+        current.auto_race = config.auto_race;
         current.show_hud = config.show_hud;
         current.game_open = app.get_webview_window(GAME_WINDOW_LABEL).is_some();
         current.clone()
@@ -180,8 +179,8 @@ fn close_game(app: AppHandle, state: State<'_, AppState>) -> Result<EngineConfig
 fn generate_standalone_script(state: State<'_, AppState>) -> String {
     let cfg = state.0.lock().expect("config mutex poisoned").clone();
     let wpm = cfg.wpm.clamp(MIN_WPM, MAX_WPM).to_string();
-    let jitter = cfg.jitter_pct.min(MAX_JITTER_PCT).to_string();
     let auto_arm = if cfg.auto_arm { "true" } else { "false" };
+    let auto_race = if cfg.auto_race { "true" } else { "false" };
 
     const TEMPLATE: &str = r##"(() => {
   if (window.__TYPEWARS_STANDALONE__?.destroy) {
@@ -191,11 +190,18 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
   const state = {
     enabled: false,
     wpm: __WPM__,
-    jitterPct: __JITTER__,
     autoArm: __AUTO_ARM__,
+    autoRace: __AUTO_RACE__,
     status: "idle",
     actualWpm: 0,
   };
+
+  let timer = null;
+  let wasLive = false;
+  let allowStart = false;
+  let doneAtMs = 0;
+  let resShownAtMs = 0;
+  let cooldownUntil = 0;
 
   const pid = {
     kp: 0.85, ki: 0.35, kd: 0.12,
@@ -214,10 +220,6 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       state.actualWpm = 0;
     }
   };
-
-  let timer = null;
-  let wasLive = false;
-  let allowStart = false;
 
   const isLive = () => {
     const race = document.getElementById("race");
@@ -261,7 +263,7 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
     return clockWpm;
   };
 
-  const delayMs = () => {
+  const nextDelayMs = () => {
     const now = performance.now();
     const target = state.wpm;
     let eff = target;
@@ -280,9 +282,38 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
     } else {
       pid.lastMs = now;
     }
-    const base = 60000 / (eff * 5);
-    const factor = 1 + (Math.random() * 2 - 1) * (state.jitterPct / 100);
-    return Math.max(4, Math.round(base * factor));
+    return Math.max(4, Math.round(60000 / (eff * 5)));
+  };
+
+  const tryAutoRace = (now) => {
+    if (!state.enabled || !state.autoRace || now < cooldownUntil) return;
+    const wait = document.getElementById("wait");
+    if (wait && !wait.classList.contains("hidden")) { doneAtMs = 0; resShownAtMs = 0; return; }
+    const race = document.getElementById("race");
+    const box = document.getElementById("typebox");
+    const res = document.getElementById("raceRes");
+    const onRace = race && !race.classList.contains("hidden");
+    if (onRace && res && !res.classList.contains("hidden")) {
+      if (!resShownAtMs) resShownAtMs = now;
+      if (now - resShownAtMs >= 1000) {
+        const btn = res.querySelector(".rbtns button.btn.lime") ||
+          Array.from(res.querySelectorAll(".rbtns button")).find((b) => (b.textContent || "").toLowerCase().includes("race again"));
+        if (btn && !btn.disabled) { btn.click(); resShownAtMs = 0; doneAtMs = 0; cooldownUntil = now + 2500; }
+      }
+      return;
+    }
+    resShownAtMs = 0;
+    if (onRace && box && box.classList.contains("done")) {
+      if (!doneAtMs) doneAtMs = now;
+      if (now - doneAtMs >= 5000) { document.getElementById("raceLeave")?.click(); doneAtMs = 0; cooldownUntil = now + 2000; }
+      return;
+    }
+    doneAtMs = 0;
+    const lobby = document.getElementById("lobby");
+    if (lobby && !lobby.classList.contains("hidden")) {
+      const go = document.getElementById("warsGo");
+      if (go && !go.disabled) { go.click(); cooldownUntil = now + 2500; }
+    }
   };
 
   const host = document.createElement("div");
@@ -306,6 +337,7 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
       .meta { color: #9ca3af; font-size: 11px; margin-top: 8px; }
       input[type="range"] { width: 100%; accent-color: #22d3ee; margin: 4px 0 2px; }
+      label.chk { display: flex; align-items: center; gap: 6px; margin-top: 8px; color: #d1d5db; font-size: 11px; cursor: pointer; }
       .actions { display: flex; gap: 8px; margin-top: 10px; }
       button {
         flex: 1;
@@ -332,11 +364,10 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
         <span class="mono" id="wpmVal">${state.wpm} WPM</span>
       </div>
       <input id="wpm" type="range" min="20" max="350" step="5" value="${state.wpm}" />
-      <div class="row meta">
-        <span>Cadence Jitter</span>
-        <span class="mono" id="jitVal">${state.jitterPct}%</span>
-      </div>
-      <input id="jit" type="range" min="0" max="40" step="1" value="${state.jitterPct}" />
+      <label class="chk">
+        <input id="autoRace" type="checkbox" ${state.autoRace ? "checked" : ""} />
+        <span>Auto-Race (auto next match)</span>
+      </label>
       <div class="actions">
         <button class="primary" id="toggle">Start</button>
       </div>
@@ -350,8 +381,7 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
 
   const elWpm = root.getElementById("wpm");
   const elWpmVal = root.getElementById("wpmVal");
-  const elJit = root.getElementById("jit");
-  const elJitVal = root.getElementById("jitVal");
+  const elAutoRace = root.getElementById("autoRace");
   const elToggle = root.getElementById("toggle");
   const elStatus = root.getElementById("status");
   const elClose = root.getElementById("close");
@@ -361,7 +391,6 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       state.status === "typing" && state.actualWpm > 0
         ? `${state.actualWpm} / ${state.wpm} WPM`
         : `${state.wpm} WPM`;
-    elJitVal.textContent = `${state.jitterPct}%`;
     elToggle.textContent = state.enabled ? "Pause" : "Start";
     elToggle.classList.toggle("active", state.enabled);
     elStatus.textContent =
@@ -377,13 +406,17 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
 
   const tick = () => {
     timer = null;
+    const now = performance.now();
     const live = isLive();
     if (wasLive && !live) {
       resetPid(true);
-      if (!state.autoArm) allowStart = false;
+      doneAtMs = now;
+      if (!state.autoArm && !state.autoRace) allowStart = false;
     } else if (!wasLive && live) {
       resetPid(true);
-      pid.startMs = performance.now();
+      pid.startMs = now;
+      doneAtMs = 0;
+      resShownAtMs = 0;
     }
     wasLive = live;
 
@@ -392,8 +425,9 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       render();
       return;
     }
-    if (!live || (!allowStart && !state.autoArm)) {
-      state.status = state.autoArm || allowStart ? "armed" : "idle";
+    if (!live || (!allowStart && !state.autoArm && !state.autoRace)) {
+      if (!live) tryAutoRace(now);
+      state.status = state.autoArm || state.autoRace || allowStart ? "armed" : "idle";
       render();
       timer = setTimeout(tick, 120);
       return;
@@ -408,10 +442,7 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       return;
     }
 
-    if (!pid.startMs) {
-      pid.startMs = performance.now();
-      pid.lastMs = pid.startMs;
-    }
+    if (!pid.startMs) { pid.startMs = now; pid.lastMs = now; }
     state.status = "typing";
     const cur = input.value || "";
     if (!target.startsWith(cur)) {
@@ -425,7 +456,7 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       setVal(input, cur + " ");
       pid.chars += 1;
     }
-    const nextDelay = delayMs();
+    const nextDelay = nextDelayMs();
     render();
     timer = setTimeout(tick, nextDelay);
   };
@@ -435,9 +466,8 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
     resetPid(false);
     render();
   });
-  elJit.addEventListener("input", () => {
-    state.jitterPct = Number(elJit.value);
-    render();
+  elAutoRace.addEventListener("change", () => {
+    state.autoRace = elAutoRace.checked;
   });
   elToggle.addEventListener("click", () => {
     state.enabled = !state.enabled;
@@ -464,8 +494,8 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
 
     TEMPLATE
         .replace("__WPM__", &wpm)
-        .replace("__JITTER__", &jitter)
         .replace("__AUTO_ARM__", auto_arm)
+        .replace("__AUTO_RACE__", auto_race)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
