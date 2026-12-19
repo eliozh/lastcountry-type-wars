@@ -10,8 +10,35 @@
     showHud: true,
     status: "idle",
     typedChars: 0,
+    actualWpm: 0,
+    effectiveWpm: 120,
     lastDelayMs: 0,
   };
+
+  const PID = {
+    kp: 0.85,
+    ki: 0.35,
+    kd: 0.12,
+    raceStartMs: 0,
+    raceTypedChars: 0,
+    lastMs: 0,
+    integral: 0,
+    prevError: 0,
+    filteredDeriv: 0,
+  };
+
+  function resetPid(resetRace = false) {
+    PID.integral = 0;
+    PID.prevError = 0;
+    PID.filteredDeriv = 0;
+    PID.lastMs = performance.now();
+    state.effectiveWpm = state.wpm;
+    if (resetRace) {
+      PID.raceStartMs = 0;
+      PID.raceTypedChars = 0;
+      state.actualWpm = 0;
+    }
+  }
 
   let timerId = null;
   let wasLive = false;
@@ -77,11 +104,65 @@
     input.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
+  function readDomWpm() {
+    const el = document.getElementById("wpmMe");
+    if (!el) return null;
+    const match = (el.textContent || "").match(/\d+/);
+    if (!match) return null;
+    const n = Number(match[0]);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+
+  function measureActualWpm(now) {
+    if (!PID.raceStartMs || PID.raceTypedChars <= 0) return 0;
+    const elapsedMs = Math.max(now - PID.raceStartMs, 250);
+    const clockWpm = (PID.raceTypedChars / 5) / (elapsedMs / 60000);
+    // Game's #wpmMe clamps elapsed time to >= 2000ms during startup; blend it in once past 2.2s.
+    if (elapsedMs >= 2200) {
+      const domWpm = readDomWpm();
+      if (domWpm !== null) {
+        return domWpm * 0.75 + clockWpm * 0.25;
+      }
+    }
+    return clockWpm;
+  }
+
   function computeDelayMs() {
-    const baseMs = 60000 / (state.wpm * 5);
+    const now = performance.now();
+    const target = state.wpm;
+    let effective = target;
+
+    if (PID.raceStartMs > 0 && PID.raceTypedChars >= 3 && now - PID.raceStartMs >= 300) {
+      const actual = measureActualWpm(now);
+      state.actualWpm = Math.round(actual);
+
+      const dt = Math.max(0.005, Math.min(0.5, (now - PID.lastMs) / 1000));
+      PID.lastMs = now;
+
+      const error = target - actual;
+      const maxIntegral = target * 0.6;
+      PID.integral = Math.max(-maxIntegral, Math.min(maxIntegral, PID.integral + error * dt));
+
+      const rawDeriv = (error - PID.prevError) / dt;
+      PID.filteredDeriv = PID.filteredDeriv * 0.7 + rawDeriv * 0.3;
+      PID.prevError = error;
+
+      const adjustment = PID.kp * error + PID.ki * PID.integral + PID.kd * PID.filteredDeriv;
+      const minEff = Math.max(15, target * 0.45);
+      const maxEff = Math.min(550, target * 1.85);
+      effective = Math.max(minEff, Math.min(maxEff, target + adjustment));
+    } else {
+      PID.lastMs = now;
+      if (PID.raceStartMs > 0 && PID.raceTypedChars > 0) {
+        state.actualWpm = Math.round(measureActualWpm(now));
+      }
+    }
+
+    state.effectiveWpm = Math.round(effective);
+    const baseMs = 60000 / (effective * 5);
     const jitter = state.jitterPct / 100;
     const factor = 1 + (Math.random() * 2 - 1) * jitter;
-    return Math.max(8, Math.round(baseMs * factor));
+    return Math.max(4, Math.round(baseMs * factor));
   }
 
   function commonPrefixLength(a, b) {
@@ -116,8 +197,14 @@
     timerId = null;
     const live = isRaceLive();
 
-    if (wasLive && !live && !state.autoArm) {
-      allowStart = false;
+    if (wasLive && !live) {
+      resetPid(true);
+      if (!state.autoArm) {
+        allowStart = false;
+      }
+    } else if (!wasLive && live) {
+      resetPid(true);
+      PID.raceStartMs = performance.now();
     }
     wasLive = live;
 
@@ -148,6 +235,11 @@
 
     setStatus("typing");
 
+    if (!PID.raceStartMs) {
+      PID.raceStartMs = performance.now();
+      PID.lastMs = PID.raceStartMs;
+    }
+
     const current = typeIn.value || "";
     if (!target.startsWith(current)) {
       const prefixLen = commonPrefixLength(current, target);
@@ -156,13 +248,16 @@
       const nextChar = target[current.length];
       updateInputValue(typeIn, current + nextChar);
       state.typedChars += 1;
+      PID.raceTypedChars += 1;
     } else {
       updateInputValue(typeIn, current + " ");
       state.typedChars += 1;
+      PID.raceTypedChars += 1;
     }
 
     const delay = computeDelayMs();
     state.lastDelayMs = delay;
+    renderHud();
     schedule(delay);
   }
 
@@ -290,7 +385,10 @@
     hudElements.dot.className = "dot" + (state.status !== "idle" ? " " + state.status : "");
     hudElements.status.textContent =
       state.status === "typing" ? "Typing" : state.status === "armed" ? "Armed" : "Idle";
-    hudElements.wpm.textContent = `${state.wpm} WPM`;
+    hudElements.wpm.textContent =
+      state.status === "typing" && state.actualWpm > 0
+        ? `${state.actualWpm} / ${state.wpm} WPM`
+        : `${state.wpm} WPM`;
     hudElements.toggle.textContent = state.enabled ? "Pause" : "Resume";
   }
 
@@ -315,6 +413,7 @@
   const api = {
     setConfig(cfg = {}) {
       const prevEnabled = state.enabled;
+      const prevWpm = state.wpm;
       if (typeof cfg.enabled === "boolean") state.enabled = cfg.enabled;
       if (cfg.wpm !== undefined) state.wpm = clamp(cfg.wpm, 20, 350, state.wpm);
       if (cfg.jitterPct !== undefined) {
@@ -322,6 +421,10 @@
       }
       if (typeof cfg.autoArm === "boolean") state.autoArm = cfg.autoArm;
       if (typeof cfg.showHud === "boolean") state.showHud = cfg.showHud;
+
+      if (state.wpm !== prevWpm) {
+        resetPid(false);
+      }
 
       if (state.enabled && !prevEnabled) {
         allowStart = true;

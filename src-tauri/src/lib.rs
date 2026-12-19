@@ -194,6 +194,25 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
     jitterPct: __JITTER__,
     autoArm: __AUTO_ARM__,
     status: "idle",
+    actualWpm: 0,
+  };
+
+  const pid = {
+    kp: 0.85, ki: 0.35, kd: 0.12,
+    startMs: 0, chars: 0, lastMs: 0,
+    integral: 0, prevErr: 0, deriv: 0,
+  };
+
+  const resetPid = (resetRace = false) => {
+    pid.integral = 0;
+    pid.prevErr = 0;
+    pid.deriv = 0;
+    pid.lastMs = performance.now();
+    if (resetRace) {
+      pid.startMs = 0;
+      pid.chars = 0;
+      state.actualWpm = 0;
+    }
   };
 
   let timer = null;
@@ -231,10 +250,39 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
+  const measureWpm = (now) => {
+    if (!pid.startMs || pid.chars <= 0) return 0;
+    const el = Math.max(now - pid.startMs, 250);
+    const clockWpm = (pid.chars / 5) / (el / 60000);
+    if (el >= 2200) {
+      const m = (document.getElementById("wpmMe")?.textContent || "").match(/\d+/);
+      if (m && Number(m[0]) > 0) return Number(m[0]) * 0.75 + clockWpm * 0.25;
+    }
+    return clockWpm;
+  };
+
   const delayMs = () => {
-    const base = 60000 / (state.wpm * 5);
+    const now = performance.now();
+    const target = state.wpm;
+    let eff = target;
+    if (pid.startMs > 0 && pid.chars >= 3 && now - pid.startMs >= 300) {
+      const actual = measureWpm(now);
+      state.actualWpm = Math.round(actual);
+      const dt = Math.max(0.005, Math.min(0.5, (now - pid.lastMs) / 1000));
+      pid.lastMs = now;
+      const err = target - actual;
+      const lim = target * 0.6;
+      pid.integral = Math.max(-lim, Math.min(lim, pid.integral + err * dt));
+      pid.deriv = pid.deriv * 0.7 + ((err - pid.prevErr) / dt) * 0.3;
+      pid.prevErr = err;
+      const adj = pid.kp * err + pid.ki * pid.integral + pid.kd * pid.deriv;
+      eff = Math.max(Math.max(15, target * 0.45), Math.min(Math.min(550, target * 1.85), target + adj));
+    } else {
+      pid.lastMs = now;
+    }
+    const base = 60000 / (eff * 5);
     const factor = 1 + (Math.random() * 2 - 1) * (state.jitterPct / 100);
-    return Math.max(8, Math.round(base * factor));
+    return Math.max(4, Math.round(base * factor));
   };
 
   const host = document.createElement("div");
@@ -309,7 +357,10 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
   const elClose = root.getElementById("close");
 
   const render = () => {
-    elWpmVal.textContent = `${state.wpm} WPM`;
+    elWpmVal.textContent =
+      state.status === "typing" && state.actualWpm > 0
+        ? `${state.actualWpm} / ${state.wpm} WPM`
+        : `${state.wpm} WPM`;
     elJitVal.textContent = `${state.jitterPct}%`;
     elToggle.textContent = state.enabled ? "Pause" : "Start";
     elToggle.classList.toggle("active", state.enabled);
@@ -327,7 +378,13 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
   const tick = () => {
     timer = null;
     const live = isLive();
-    if (wasLive && !live && !state.autoArm) allowStart = false;
+    if (wasLive && !live) {
+      resetPid(true);
+      if (!state.autoArm) allowStart = false;
+    } else if (!wasLive && live) {
+      resetPid(true);
+      pid.startMs = performance.now();
+    }
     wasLive = live;
 
     if (!state.enabled) {
@@ -351,8 +408,11 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       return;
     }
 
+    if (!pid.startMs) {
+      pid.startMs = performance.now();
+      pid.lastMs = pid.startMs;
+    }
     state.status = "typing";
-    render();
     const cur = input.value || "";
     if (!target.startsWith(cur)) {
       let p = 0;
@@ -360,14 +420,19 @@ fn generate_standalone_script(state: State<'_, AppState>) -> String {
       setVal(input, cur.slice(0, p));
     } else if (cur.length < target.length) {
       setVal(input, cur + target[cur.length]);
+      pid.chars += 1;
     } else {
       setVal(input, cur + " ");
+      pid.chars += 1;
     }
-    timer = setTimeout(tick, delayMs());
+    const nextDelay = delayMs();
+    render();
+    timer = setTimeout(tick, nextDelay);
   };
 
   elWpm.addEventListener("input", () => {
     state.wpm = Number(elWpm.value);
+    resetPid(false);
     render();
   });
   elJit.addEventListener("input", () => {
