@@ -1,0 +1,17 @@
+[tools]
+rust = "1.100.1"
+
+[tasks.check]
+description = "Check Rust backend and Tauri configuration"
+dir = "src-tauri"
+run = "cargo check"
+
+[tasks.build]
+description = "Build the Tauri desktop app bundle"
+dir = "src-tauri"
+run = "cargo build --release"
+
+[tasks.dev]
+description = "Run the Tauri desktop app in debug mode"
+dir = "src-tauri"
+run = "cargo run"
